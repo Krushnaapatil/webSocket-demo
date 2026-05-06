@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebSocket Live Test Rig</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 20px;
+            background-color: #121212;
+            color: #fff;
+        }
+        #log{
+            border: 1px solid #333;
+            padding: 10px;
+            height: 300px;
+            overflow-y: scroll;
+            background-color: #1e1e1e;
+        }
+        .status-on {
+            color: #4caf50;
+        }
+        .status-off {
+            color: #f44336;
+        }
+    </style>
+</head>
+<body>
+    <h1>WebSocket Broadcast Console</h1>
+    <p id="status" class="status-off">Connecting...</p>
+
+    <form id="message-form">
+        <input type="text" id="message-input" placeholder="Enter message to broadcast" required>
+        <button type="submit">Send</button>
+    </form>
+    <h3>Live Stream Logs:</h3>
+    <pre id="log"></pre>
+</body>
+
+<script>
+    const statusEl = document.getElementById('status');
+    const logEl = document.getElementById('log');
+    const messageForm = document.getElementById('message-form');
+    const messageInput = document.getElementById('message-input');
+
+    let ws;
+
+    function connectWebSocket() {
+        ws = new WebSocket('ws://localhost:8080');
+
+        ws.onopen = () => {
+            statusEl.textContent = 'Connected';
+            statusEl.classList.remove('status-off');
+            statusEl.classList.add('status-on');
+        };
+
+        ws.onmessage = (event) => {
+            logEl.textContent += `Received: ${event.data}\n`;
+            logEl.scrollTop = logEl.scrollHeight; // Auto-scroll to bottom
+        };
+
+        ws.onclose = () => {
+            statusEl.textContent = 'Disconnected';
+            statusEl.classList.remove('status-on');
+            statusEl.classList.add('status-off');
+            setTimeout(connectWebSocket, 3000); // Attempt to reconnect every 3 seconds
+        };
+
+        ws.onerror = (error) => {
+            console.error('WebSocket error:', error);
+        };
+    }
+
+    messageForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            const message = messageInput.value;
+            ws.send(message);
+            logEl.textContent += `Sent: ${message}\n`;
+            logEl.scrollTop = logEl.scrollHeight; // Auto-scroll to bottom
+            messageInput.value = '';
+        } else {
+            alert('WebSocket is not connected. Please wait...');
+        }
+    });
+
+    connectWebSocket();
+</script>
+</html>
