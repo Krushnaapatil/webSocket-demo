@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>WebSocket Live Test Rig</title>
     <style>
+        /* ── Reset & base ─────────────────────────────────────── */
         * { box-sizing: border-box; margin: 0; padding: 0; }
 
         body {
@@ -15,6 +16,7 @@
             min-height: 100vh;
         }
 
+        /* ── Top bar: title + live status indicator ───────────── */
         .header {
             display: flex;
             align-items: center;
@@ -30,7 +32,7 @@
             color: #fff;
         }
 
-        .status {
+        .connection-status {
             display: flex;
             align-items: center;
             gap: 7px;
@@ -39,17 +41,19 @@
             color: #888;
         }
 
-        .dot {
+        /* The coloured dot that shows connected (green) or not (red) */
+        .status-dot {
             width: 8px;
             height: 8px;
             border-radius: 50%;
-            background: #f44336;
+            background: #f44336; /* red = disconnected (default) */
             flex-shrink: 0;
         }
 
-        .dot.on { background: #4caf50; }
+        .status-dot.connected { background: #4caf50; } /* green = connected */
 
-        .form-row {
+        /* ── Message send controls ────────────────────────────── */
+        .send-controls {
             display: flex;
             gap: 8px;
             margin-bottom: 20px;
@@ -83,9 +87,10 @@
             white-space: nowrap;
         }
 
-        button:hover { background: #2a2a2a; }
+        button:hover  { background: #2a2a2a; }
         button:active { transform: scale(0.98); }
 
+        /* ── Log panel ────────────────────────────────────────── */
         .log-label {
             font-size: 11px;
             font-family: Arial, sans-serif;
@@ -106,22 +111,23 @@
             line-height: 1.8;
         }
 
-        #log .recv { color: #60a5fa; }
-        #log .sent { color: #4ade80; }
-        #log .sys  { color: #555; font-style: italic; }
+        /* Colour-coded log entries by direction/type */
+        #log .received { color: #60a5fa; } /* blue  – messages FROM the server */
+        #log .sent     { color: #4ade80; } /* green – messages TO the server   */
+        #log .system   { color: #555; font-style: italic; } /* grey – internal events */
     </style>
 </head>
 <body>
 
     <div class="header">
         <h1>WebSocket Broadcast Console</h1>
-        <div class="status">
-            <span class="dot" id="dot"></span>
-            <span id="status-text">Connecting…</span>
+        <div class="connection-status">
+            <span class="status-dot" id="status-dot"></span>
+            <span id="status-label">Connecting…</span>
         </div>
     </div>
 
-    <div class="form-row">
+    <div class="send-controls">
         <input type="text" id="message-input" placeholder="Enter message to broadcast…">
         <button id="send-btn">Send</button>
     </div>
@@ -130,63 +136,93 @@
     <pre id="log"></pre>
 
     <script>
-        const dot = document.getElementById('dot');
-        const statusText = document.getElementById('status-text');
-        const logEl = document.getElementById('log');
-        const input = document.getElementById('message-input');
-        const btn = document.getElementById('send-btn');
+        // ── DOM references ─────────────────────────────────────
+        const statusDot   = document.getElementById('status-dot');
+        const statusLabel = document.getElementById('status-label');
+        const logPanel    = document.getElementById('log');
+        const messageInput = document.getElementById('message-input');
+        const sendButton   = document.getElementById('send-btn');
 
-        function appendLog(text, cls) {
-            const span = document.createElement('span');
-            span.className = cls || '';
-            span.textContent = text + '\n';
-            logEl.appendChild(span);
-            logEl.scrollTop = logEl.scrollHeight;
+        // ── Config ─────────────────────────────────────────────
+        const SERVER_URL       = 'ws://localhost:8080';
+        const RECONNECT_DELAY_MS = 3000; // wait 3 s before retrying after a drop
+
+        // ── Logging helpers ────────────────────────────────────
+        // Appends a coloured line to the log panel and auto-scrolls to the bottom.
+        // cssClass should be 'received' | 'sent' | 'system'
+        function appendLog(text, cssClass) {
+            const line = document.createElement('span');
+            line.className = cssClass || '';
+            line.textContent = text + '\n';
+            logPanel.appendChild(line);
+            logPanel.scrollTop = logPanel.scrollHeight; // keep newest entry visible
         }
 
-        appendLog('→ Attempting connection to ws://localhost:8080', 'sys');
+        // Convenience wrappers so call sites read naturally
+        const logReceived = (text) => appendLog('↓ ' + text, 'received');
+        const logSent     = (text) => appendLog('↑ ' + text, 'sent');
+        const logSystem   = (text) => appendLog('→ ' + text, 'system');
 
-        let ws;
+        // ── Connection management ──────────────────────────────
+        let socket; // holds the active WebSocket (or undefined if not yet open)
+
         function connectWebSocket() {
+            logSystem('Attempting connection to ' + SERVER_URL);
+
             try {
-                ws = new WebSocket('ws://localhost:8080');
+                socket = new WebSocket(SERVER_URL);
+            } catch (error) {
+                appendLog('✕ ' + error.message, 'system');
+                return;
+            }
 
-                ws.onopen = () => {
-                    dot.classList.add('on');
-                    statusText.textContent = 'Connected';
-                    appendLog('→ Connected', 'sys');
-                };
+            // Socket opened successfully
+            socket.onopen = () => {
+                statusDot.classList.add('connected');
+                statusLabel.textContent = 'Connected';
+                logSystem('Connected');
+            };
 
-                ws.onmessage = (e) => appendLog('↓ ' + e.data, 'recv');
+            // Incoming message from the server
+            socket.onmessage = (event) => {
+                logReceived(event.data);
+            };
 
-                ws.onclose = () => {
-                    dot.classList.remove('on');
-                    statusText.textContent = 'Disconnected – retrying in 3s';
-                    appendLog('→ Disconnected. Reconnecting…', 'sys');
-                    setTimeout(connectWebSocket, 3000);
-                };
+            // Connection closed (by server or network drop) – schedule a retry
+            socket.onclose = () => {
+                statusDot.classList.remove('connected');
+                statusLabel.textContent = `Disconnected – retrying in ${RECONNECT_DELAY_MS / 1000}s`;
+                logSystem('Disconnected. Reconnecting…');
+                setTimeout(connectWebSocket, RECONNECT_DELAY_MS);
+            };
 
-                ws.onerror = () => appendLog('✕ Connection error', 'sys');
+            // Low-level transport error (onclose fires immediately after)
+            socket.onerror = () => {
+                appendLog('✕ Connection error', 'system');
+            };
+        }
 
-            } catch (e) {
-                appendLog('✕ ' + e.message, 'sys');
+        // ── Sending messages ───────────────────────────────────
+        function sendMessage() {
+            const text = messageInput.value.trim();
+            if (!text) return; // ignore empty sends
+
+            if (socket && socket.readyState === WebSocket.OPEN) {
+                socket.send(text);
+                logSent(text);
+                messageInput.value = '';
+            } else {
+                appendLog('✕ Not connected – message not sent', 'system');
             }
         }
 
-        btn.addEventListener('click', () => {
-            const msg = input.value.trim();
-            if (!msg) return;
-            if (ws && ws.readyState === WebSocket.OPEN) {
-                ws.send(msg);
-                appendLog('↑ ' + msg, 'sent');
-                input.value = '';
-            } else {
-                appendLog('✕ Not connected – message not sent', 'sys');
-            }
+        // Allow sending via button click or the Enter key
+        sendButton.addEventListener('click', sendMessage);
+        messageInput.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') sendMessage();
         });
 
-        input.addEventListener('keydown', (e) => { if (e.key === 'Enter') btn.click(); });
-
+        // ── Kick off the initial connection ───────────────────
         connectWebSocket();
     </script>
 </body>
